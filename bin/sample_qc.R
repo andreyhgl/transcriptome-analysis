@@ -32,10 +32,22 @@
 #   library size, mapping rate, detected genes or correlation; high share
 #   of reads in the 10 most abundant genes).
 #
+# Tissue check (with --markers, skipped without):
+#   A marker file lists gene sets that should be expressed in the tissue
+#   (identity, e.g. spermatid genes for sperm) and sets from cells that
+#   should not be there (contaminant, e.g. blood or epididymal epithelium).
+#   Each set gets a score per sample, the mean log2(CPM + 1) of its genes,
+#   and each role the mean of its set scores. Samples with a low identity
+#   or a high contaminant score are flagged as above. The scores are also
+#   tested against the PCs, and the genes driving PC1 and PC2 are tested
+#   for marker genes (Fisher's test against all expressed genes), as in the
+#   EM-seq sample QC.
+#
 # Usage:
 # > Rscript sample_qc.R --metadata metadata.csv --tx2gene tx2gene.tsv \
 #     --quant_dir star_salmon
 # > Rscript sample_qc.R --columns id,season,year
+# > Rscript sample_qc.R --tissue sperm --markers sperm_mouse.tsv
 #
 # Container:
 # > docker://ghcr.io/andreyhgl/deseq2-env:f070b01
@@ -74,7 +86,9 @@ defaults <- list(
   columns = "",
   ntop = 500L,
   min_count = 10L,
-  mad = 3
+  mad = 3,
+  tissue = "",
+  markers = ""
 )
 
 opt <- parse_args(defaults)
@@ -117,8 +131,14 @@ min_diff <- c(
   pct_mapped = 5,          # percentage points
   detected_genes = 2000,
   top10_pct = 5,           # percentage points
-  median_cor = 0.02
+  median_cor = 0.02,
+  identity_score = 1,      # log2(CPM + 1), i.e. two-fold
+  contaminant_score = 1
 )
+
+# Genes with the largest loadings on each PC that are tested for marker
+# genes (per PC, both signs together)
+n_marker_loadings <- 100
 
 # Output files
 out_rds <- paste0(opt$prefix, ".Rds")
@@ -440,8 +460,9 @@ is_outlier <- function(x, k, side = c("low", "high"), min_diff = 0) {
   !is.na(out) & out
 }
 
-# "low library size, low correlation" per sample; "" when nothing is flagged
-flag_samples <- function(samples, k, min_diff) {
+# "low library size, low correlation" per sample; "" when nothing is flagged.
+# The marker checks are added when the samples have marker scores
+flag_samples <- function(samples, k, min_diff, tissue = NULL) {
   test <- function(metric, side, x = samples[[metric]]) {
     is_outlier(x, k, side, min_diff[[metric]])
   }
@@ -454,6 +475,11 @@ flag_samples <- function(samples, k, min_diff) {
     "high top-10 share" = test("top10_pct", "high"),
     "low correlation" = test("median_cor", "low")
   )
+
+  if (!is.null(tissue)) {
+    checks[[paste("low", tissue, "markers")]] <- test("identity_score", "low")
+    checks[["high contaminant markers"]] <- test("contaminant_score", "high")
+  }
 
   flagged <- do.call(cbind, checks)
   apply(flagged, 1, function(row) toString(colnames(flagged)[row]))
@@ -473,35 +499,224 @@ metric_range <- function(x, digits = 0) {
   )
 }
 
-# Remove the prefix shared by all names, cut back to its last
-# non-alphanumeric delimiter ("sperm_2", "sperm_10" -> "2", "10").
-strip_common_prefix <- function(x) {
-  if (length(x) == 0) {
-    return(x)
+# "sperm" -> "Sperm"
+capitalise <- function(x) paste0(toupper(substr(x, 1, 1)), substring(x, 2))
+
+# Marker file: set, role (identity / contaminant), match (symbol / regex)
+# and gene, tab separated; lines starting with # are comments
+read_markers <- function(path) {
+  m <- read.delim(path, comment.char = "#", strip.white = TRUE)
+
+  missing <- setdiff(c("set", "role", "match", "gene"), colnames(m))
+  if (length(missing) > 0) {
+    stop("Marker file lacks column(s) ", toString(missing), ": ", path)
   }
 
-  chars <- strsplit(x, "")
-  n <- min(lengths(chars))
-  i <- 0
-  while (i < n && all(vapply(chars, `[`, "", i + 1) == chars[[1]][i + 1])) {
-    i <- i + 1
+  bad_role <- setdiff(m$role, c("identity", "contaminant"))
+  if (length(bad_role) > 0) {
+    stop("Marker role must be identity or contaminant: ", toString(bad_role))
   }
 
-  prefix <- sub("[[:alnum:]]*$", "", substr(x[1], 1, i))
-  substring(x, nchar(prefix) + 1)
+  bad_match <- setdiff(m$match, c("symbol", "regex"))
+  if (length(bad_match) > 0) {
+    stop("Marker match must be symbol or regex: ", toString(bad_match))
+  }
+
+  # A set name must belong to one role
+  roles <- tapply(m$role, m$set, function(r) length(unique(r)))
+  if (any(roles > 1)) {
+    stop("Set(s) with both roles: ", toString(names(roles)[roles > 1]))
+  }
+
+  m
 }
+
+# One row per marker gene found in the annotation, matched on the gene name
+# or the Ensembl id without version. A marker that matches no gene gets one
+# row with gene_id NA, so it can be reported as not found
+resolve_markers <- function(markers, gene_ids, gene_names) {
+  names_here <- unname(gene_names[gene_ids])
+  names_here[is.na(names_here)] <- gene_ids[is.na(names_here)]
+  ids_plain <- sub("\\.[0-9]+$", "", gene_ids)
+
+  rows <- lapply(seq_len(nrow(markers)), function(i) {
+    g <- markers$gene[i]
+    hit <- if (markers$match[i] == "regex") {
+      grepl(g, names_here)
+    } else {
+      names_here == g | ids_plain == g
+    }
+    found <- any(hit)
+
+    data.frame(
+      set = markers$set[i],
+      role = markers$role[i],
+      marker = g,
+      gene_id = if (found) gene_ids[hit] else NA_character_,
+      gene_name = if (found) names_here[hit] else NA_character_
+    )
+  })
+
+  genes <- do.call(rbind, rows)
+  dup <- duplicated(genes[, c("set", "gene_id")]) & !is.na(genes$gene_id)
+  genes[!dup, ]
+}
+
+# log2(CPM + 1) of the given genes. Genes without any reads were dropped
+# from cnt and are 0
+marker_lcpm <- function(cnt, ids) {
+  out <- matrix(
+    0,
+    nrow = length(ids),
+    ncol = ncol(cnt),
+    dimnames = list(ids, colnames(cnt))
+  )
+  here <- ids %in% rownames(cnt)
+  sub_cnt <- cnt[ids[here], , drop = FALSE]
+  out[here, ] <- log2(1e6 * t(t(sub_cnt) / colSums(cnt)) + 1)
+  out
+}
+
+# Score of each set per sample: the mean log2(CPM + 1) of its genes. The
+# score of a role is the mean of its set scores, so every set counts the
+# same whatever its size. The share of all reads in the role's genes is
+# kept as a plain-number companion
+marker_scores <- function(cnt, genes) {
+  found <- genes[!is.na(genes$gene_id), ]
+  lcpm <- marker_lcpm(cnt, unique(found$gene_id))
+
+  sets <- unique(found[, c("set", "role")])
+  set_scores <- vapply(sets$set, function(s) {
+    g <- unique(found$gene_id[found$set == s])
+    colMeans(lcpm[g, , drop = FALSE])
+  }, numeric(ncol(cnt)))
+  set_scores <- matrix(
+    set_scores,
+    nrow = ncol(cnt),
+    dimnames = list(colnames(cnt), sets$set)
+  )
+
+  role_score <- function(role) {
+    s <- sets$set[sets$role == role]
+    if (length(s) == 0) return(rep(NA_real_, ncol(cnt)))
+    rowMeans(set_scores[, s, drop = FALSE])
+  }
+
+  role_pct <- function(role) {
+    g <- intersect(found$gene_id[found$role == role], rownames(cnt))
+    100 * colSums(cnt[g, , drop = FALSE]) / colSums(cnt)
+  }
+
+  long <- data.frame(
+    sample = rep(colnames(cnt), times = nrow(sets)),
+    set = rep(sets$set, each = ncol(cnt)),
+    role = rep(sets$role, each = ncol(cnt)),
+    score = round(as.vector(set_scores), 3),
+    row.names = NULL
+  )
+
+  list(
+    long = long,
+    identity_score = role_score("identity"),
+    contaminant_score = role_score("contaminant"),
+    identity_pct = role_pct("identity"),
+    contaminant_pct = role_pct("contaminant"),
+    mean_cpm = rowMeans(2^lcpm - 1)
+  )
+}
+
+# Per set: the markers in the file, the genes found in the annotation, the
+# genes with a mean CPM of at least 1, and the markers not found
+marker_set_table <- function(genes, mean_cpm) {
+  sets <- unique(genes[, c("set", "role")])
+
+  rows <- lapply(seq_len(nrow(sets)), function(i) {
+    g <- genes[genes$set == sets$set[i], ]
+    ids <- unique(g$gene_id[!is.na(g$gene_id)])
+    cpm <- mean_cpm[ids]
+
+    data.frame(
+      set = sets$set[i],
+      role = sets$role[i],
+      markers = length(unique(g$marker)),
+      found = length(ids),
+      detected = sum(cpm >= 1, na.rm = TRUE),
+      not_found = toString(unique(g$marker[is.na(g$gene_id)]))
+    )
+  })
+
+  do.call(rbind, rows)
+}
+
+# Marker genes among the genes driving each of the first PCs: the n genes
+# with the largest absolute loadings, split by the sign of the loading.
+# "with identity" is the side that is higher in the samples with the higher
+# identity score. Each block is compared with all other expressed genes
+# (Fisher's exact test), as the CpG blocks in the EM-seq sample QC
+marker_enrichment <- function(pca, pcs, identity_score, genes, universe,
+                              n, n_pcs) {
+  found <- genes[!is.na(genes$gene_id), ]
+  rows <- list()
+
+  for (i in seq_len(n_pcs)) {
+    load <- pca$rotation[, i]
+    top <- head(order(abs(load), decreasing = TRUE), n)
+    top_genes <- names(load)[top]
+    top_sign <- sign(load[top])
+
+    r <- suppressWarnings(cor(pcs[, i], identity_score))
+    s <- if (is.na(r) || r >= 0) 1 else -1
+
+    blocks <- list(
+      "with identity" = top_genes[top_sign == s],
+      "against identity" = top_genes[top_sign == -s]
+    )
+
+    for (b in names(blocks)) {
+      in_block <- universe %in% blocks[[b]]
+
+      for (role in c("identity", "contaminant")) {
+        role_ids <- unique(found$gene_id[found$role == role])
+        if (length(role_ids) == 0) next
+        is_marker <- universe %in% role_ids
+
+        tab <- table(
+          factor(in_block, levels = c(TRUE, FALSE)),
+          factor(is_marker, levels = c(TRUE, FALSE))
+        )
+        ft <- fisher.test(tab)
+        hits <- universe[in_block & is_marker]
+
+        rows[[length(rows) + 1]] <- data.frame(
+          pc = paste0("PC", i),
+          block = b,
+          role = role,
+          genes = sum(in_block),
+          markers = length(hits),
+          pct = round(100 * mean(is_marker[in_block]), 1),
+          background_pct = round(100 * mean(is_marker[!in_block]), 1),
+          odds_ratio = round(unname(ft$estimate), 2),
+          p = ft$p.value,
+          marker_genes = toString(
+            found$gene_name[match(hits, found$gene_id)]
+          )
+        )
+      }
+    }
+  }
+
+  out <- do.call(rbind, rows)
+  out$padj <- p.adjust(out$p, method = "BH")
+  out
+}
+
 
 #---- Import datasets ---------------------------------------------------------
 
 meta <- read_metadata(opt$metadata, opt$sample_col)
-meta$sample <- trimws(as.character(meta$sample))
-
 tx2gene <- read_tx2gene(opt$tx2gene)
 files <- find_quant_files(opt$quant_dir)
 
-if (!any(names(files) %in% meta$sample)) {
-  names(files) <- strip_common_prefix(names(files))
-}
 
 #---- Code --------------------------------------------------------------------
 
@@ -535,6 +750,9 @@ if (length(quant_only) > 0) cat("   -", toString(quant_only), "\n")
 dds <- build_dds(meta, tx2gene, files)
 meta <- as.data.frame(colData(dds))
 n_quantified <- nrow(dds)
+# Every quantified gene, so markers without reads are reported as found
+# but not detected, and not as missing from the annotation
+all_genes <- rownames(dds)
 
 dds <- dds[rowSums(counts(dds)) > 0, ]
 cnt <- counts(dds)
@@ -587,7 +805,58 @@ samples <- data.frame(
   row.names = NULL,
   check.names = FALSE
 )
-samples$flags <- flag_samples(samples, opt$mad, min_diff)
+
+# Tissue check, only with --markers. The label names the tissue in the
+# flags and the report: --tissue, or else the marker file name
+has_markers <- opt$markers != ""
+tissue_label <- if (opt$tissue != "") {
+  opt$tissue
+} else {
+  tools::file_path_sans_ext(basename(opt$markers))
+}
+
+if (has_markers) {
+  markers <- read_markers(opt$markers)
+  marker_genes <- resolve_markers(markers, all_genes, gene_names)
+
+  if (all(is.na(marker_genes$gene_id))) {
+    stop(
+      "None of the marker genes is in the annotation. Check that the ",
+      "tx2gene has gene names in its third column and that --markers ",
+      "matches the species"
+    )
+  }
+
+  scores <- marker_scores(cnt, marker_genes)
+  samples$identity_score <- round(scores$identity_score, 3)
+  samples$contaminant_score <- round(scores$contaminant_score, 3)
+  samples$identity_pct <- round(scores$identity_pct, 3)
+  samples$contaminant_pct <- round(scores$contaminant_pct, 3)
+
+  marker_genes$mean_cpm <- round(
+    unname(scores$mean_cpm[marker_genes$gene_id]),
+    2
+  )
+  marker_sets <- marker_set_table(marker_genes, scores$mean_cpm)
+
+  universe <- union(rownames(cnt)[expressed], rownames(pca$rotation))
+  enrichment <- marker_enrichment(
+    pca,
+    pcs,
+    samples$identity_score,
+    marker_genes,
+    universe,
+    min(n_marker_loadings, nrow(pca$rotation)),
+    min(2, n_pcs)
+  )
+}
+
+samples$flags <- flag_samples(
+  samples,
+  opt$mad,
+  min_diff,
+  if (has_markers) tissue_label else NULL
+)
 
 # Association of the PCs with the metadata and the technical metrics
 technical <- list(
@@ -596,6 +865,11 @@ technical <- list(
   "Detected genes" = samples$detected_genes,
   "Top-10 share" = samples$top10_pct
 )
+if (has_markers) {
+  technical[[paste(capitalise(tissue_label), "markers")]] <-
+    samples$identity_score
+  technical[["Contaminant markers"]] <- samples$contaminant_score
+}
 variables <- c(as.list(samples[cols]), technical)
 assoc <- pc_association(pcs, variables)
 assoc$type <- ifelse(assoc$variable %in% cols, "metadata", "technical")
@@ -675,6 +949,25 @@ summary_tbl <- data.frame(
 )
 colnames(summary_tbl) <- c("metric", "min", "median", "max", "flagged")
 
+if (has_markers) {
+  marker_rows <- data.frame(
+    metric = c(
+      paste(capitalise(tissue_label), "markers, log2(CPM + 1)"),
+      "Contaminant markers, log2(CPM + 1)"
+    ),
+    rbind(
+      metric_range(samples$identity_score, 2),
+      metric_range(samples$contaminant_score, 2)
+    ),
+    flagged = c(
+      flag_count(paste("low", tissue_label, "markers")),
+      flag_count("high contaminant markers")
+    )
+  )
+  colnames(marker_rows) <- colnames(summary_tbl)
+  summary_tbl <- rbind(summary_tbl, marker_rows)
+}
+
 print_section("Per-sample metrics")
 print(summary_tbl, row.names = FALSE)
 
@@ -708,6 +1001,31 @@ if (nrow(confounding) == 0) {
   print(confounding, row.names = FALSE)
 }
 
+if (has_markers) {
+  print_section(sprintf("Tissue check: %s", tissue_label))
+  print(
+    marker_sets[, c("set", "role", "markers", "found", "detected")],
+    row.names = FALSE
+  )
+
+  # Marker sets among the genes driving PC1 and PC2
+  enr <- enrichment[enrichment$padj < 0.05 & enrichment$odds_ratio > 1, ]
+  cat("\n > Marker genes over-represented among the top PC loadings:\n")
+  if (nrow(enr) == 0) {
+    cat("   - none (BH-adjusted p < 0.05)\n")
+  } else {
+    cat(sprintf(
+      "   - %s, %s block: %s genes, %.1f %% vs %.1f %% (padj = %.2g)\n",
+      enr$pc,
+      enr$block,
+      enr$role,
+      enr$pct,
+      enr$background_pct,
+      enr$padj
+    ), sep = "")
+  }
+}
+
 flagged <- samples[samples$flags != "", c("sample", "flags")]
 
 print_section(sprintf(
@@ -732,6 +1050,9 @@ saveRDS(
       min_diff = min_diff,
       min_count = opt$min_count,
       mad = opt$mad,
+      tissue = if (has_markers) tissue_label else NULL,
+      markers = if (has_markers) basename(opt$markers) else NULL,
+      n_marker_loadings = n_marker_loadings,
       versions = c(
         DESeq2 = as.character(packageVersion("DESeq2")),
         tximport = as.character(packageVersion("tximport"))
@@ -756,7 +1077,17 @@ saveRDS(
     cor = cor_mat,
     clustering = clustering,
     confounding = confounding,
-    crosstabs = lapply(pairs, `[[`, "table")
+    crosstabs = lapply(pairs, `[[`, "table"),
+    # NULL without --markers: the reports skip the tissue section
+    tissue = if (has_markers) {
+      list(
+        name = tissue_label,
+        genes = marker_genes,
+        sets = marker_sets,
+        scores = scores$long,
+        enrichment = enrichment
+      )
+    }
   ),
   file = out_rds
 )

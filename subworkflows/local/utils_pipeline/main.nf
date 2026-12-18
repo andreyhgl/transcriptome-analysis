@@ -60,9 +60,11 @@ def paramsSections(p) {
             title : 'Sample QC',
             colour: 'yellow',
             rows  : [
-                'Skip'         : params.skip_sample_qc,
-                'PCA n_top'    : params.sample_qc_ntop,
-                'MAD threshold': params.sample_qc_mad
+                'Skip'          : params.skip_sample_qc,
+                'PCA n_top'     : params.sample_qc_ntop,
+                'MAD threshold' : params.sample_qc_mad,
+                'Tissue'        : p.tissue ?: 'tissue check skipped',
+                'Tissue markers': p.tissue_markers ?: (p.tissue ? "${p.tissue}_${p.species}.tsv" : '-')
             ]
         ],
         [

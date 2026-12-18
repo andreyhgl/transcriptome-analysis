@@ -44,6 +44,14 @@ workflow {
         ch_annotation = GENE_ANNOTATION.out.annotation
     }
 
+    // Marker genes for SAMPLE_QC
+    def markers_default = "${projectDir}/assets/tissue_markers/${params.tissue}_${params.species}.tsv"
+    def markers_path    = params.tissue_markers ?: (params.tissue ? markers_default : null)
+    if (markers_path && !file(markers_path).exists()) {
+        error "No marker file for --tissue '${params.tissue}' and --species '${params.species}': ${markers_path}"
+    }
+    ch_tissue_markers = markers_path ? file(markers_path) : []
+
     if (!params.skip_sample_qc) {
         SAMPLE_QC (
             ch_quant,
@@ -53,7 +61,8 @@ workflow {
             ch_quarto_meta,
             file(params.sample_qc_dashboard_file, checkIfExists: true),
             file(params.sample_qc_dashboard_meta, checkIfExists: true),
-            ch_quarto_css
+            ch_quarto_css,
+            ch_tissue_markers
         )
     }
 

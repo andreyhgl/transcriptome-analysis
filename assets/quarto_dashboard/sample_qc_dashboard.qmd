@@ -42,6 +42,12 @@ n_flagged <- sum(samples$flagged)
 
 cat_cols <- qc$columns$column[qc$columns$type == "categorical"]
 num_cols <- qc$columns$column[qc$columns$type == "continuous"]
+
+# Tissue check: NULL in the Rds when sample_qc.R ran without --markers
+has_tissue <- !is.null(qc$tissue)
+capitalise <- function(x) paste0(toupper(substr(x, 1, 1)), substring(x, 2))
+tissue_name <- if (has_tissue) qc$tissue$name else ""
+tissue_title <- capitalise(tissue_name)
 ```
 
 ```{r color-schema}
@@ -376,6 +382,83 @@ strip_plot <- function(col) {
     )
 }
 ```
+
+```{r tissue-data}
+#| include: false
+#| eval: !expr has_tissue
+tis <- qc$tissue
+enr <- tis$enrichment
+
+# Identity sets first, then contaminants, in the order of the marker file
+sets_tab <- tis$sets
+sets_tab <- sets_tab[order(sets_tab$role != "identity"), ]
+panel_levels <- paste0(sets_tab$set, "\n", sets_tab$role)
+
+sc <- tis$scores
+i <- match(sc$sample, samples$sample)
+sc$group <- samples$.group[i]
+sc$x <- as.numeric(sc$group) + offset[i]
+sc$panel <- factor(paste0(sc$set, "\n", sc$role), levels = panel_levels)
+
+# Samples flagged on the markers
+marker_flag <- grepl("markers", samples$flags, fixed = TRUE)
+sc$marker_flag <- marker_flag[i]
+
+marker_fig_h <- 1 + 2.6 * ceiling(nrow(sets_tab) / 3)
+
+is_enriched <- function(pc, block, role) {
+  e <- enr[enr$pc == pc & enr$block == block & enr$role == role, ]
+  nrow(e) == 1 && !is.na(e$padj) && e$padj < 0.05 && e$odds_ratio > 1
+}
+
+# R2 of a marker score on one PC, as text
+marker_r2 <- function(pc, variable) {
+  a <- qc$pc_assoc[qc$pc_assoc$pc == pc & qc$pc_assoc$variable == variable, ]
+  if (nrow(a) == 0 || is.na(a$r2)) return("not tested")
+  sprintf("R^2^ = %.2f", a$r2)
+}
+
+pc_verdict <- function(pc) {
+  contam <- is_enriched(pc, "against identity", "contaminant")
+  ident <- is_enriched(pc, "with identity", "identity")
+  r2 <- sprintf(
+    "(%s markers %s; contaminant markers %s)",
+    tissue_title,
+    marker_r2(pc, paste(tissue_title, "markers")),
+    marker_r2(pc, "Contaminant markers")
+  )
+
+  text <- if (contam && ident) {
+    paste(
+      "separates the samples by cell type: the genes higher in the samples",
+      "with more", tissue_name, "transcripts are", tissue_name, "genes,",
+      "and the genes on the other side come from contaminating cells."
+    )
+  } else if (contam) {
+    paste(
+      "follows contamination: genes of contaminating cells are",
+      "over-represented on the side of the samples with fewer",
+      tissue_name, "transcripts."
+    )
+  } else if (ident) {
+    paste(
+      "follows the amount of", tissue_name, "transcripts, without a clear",
+      "contaminant signature."
+    )
+  } else {
+    "is not driven by marker genes."
+  }
+
+  sprintf("- **%s** %s %s\n", pc, text, r2)
+}
+```
+
+```{r tissue-metadata}
+#| output: asis
+# Boolean metadata for the conditional Tissue page
+cat("\n---\ntissue_check:", tolower(has_tissue), "\n---\n\n")
+```
+
 
 # Overview
 
@@ -858,6 +941,150 @@ if (length(conf_pairs) == 0) {
 ```
 
 
+::: {.content-visible when-meta="tissue_check"}
+
+# Tissue
+
+## Row
+
+```{r tbl-marker-sets}
+#| title: "Marker gene sets (found: in the annotation; detected: mean CPM ≥ 1)"
+#| eval: !expr has_tissue
+knitr::kable(
+  sets_tab,
+  col.names = c("Set", "Role", "Markers", "Found", "Detected", "Not found"),
+  align = "llrrrl",
+  row.names = FALSE
+)
+```
+
+```{r fig-marker-balance}
+#| title: "Identity against contaminant markers (upper left = contaminated)"
+#| eval: !expr has_tissue
+#| fig-width: 7
+#| fig-height: 5
+ggplot(samples, aes(identity_score, contaminant_score)) +
+  geom_point(
+    aes(fill = .group),
+    shape = 21,
+    size = 3.5,
+    stroke = 0.4,
+    colour = "grey20",
+    alpha = 0.85
+  ) +
+  geom_text_repel(
+    aes(label = label),
+    size = 3,
+    colour = "grey30",
+    max.overlaps = Inf,
+    seed = 1337
+  ) +
+  scale_fill_manual(
+    values = group_colours,
+    name = NULL,
+    guide = if (has_groups) "legend" else "none"
+  ) +
+  labs(
+    x = paste(tissue_title, "markers, log2(CPM + 1)"),
+    y = "Contaminant markers, log2(CPM + 1)"
+  ) +
+  theme_qc +
+  theme(legend.position = "bottom")
+```
+
+## Row
+
+```{r fig-marker-scores}
+#| title: "Score of each marker set per sample, log2(CPM + 1); line = group median"
+#| eval: !expr has_tissue
+#| fig-width: 10
+#| fig-height: !expr if (has_tissue) marker_fig_h else 5
+ggplot(sc, aes(x, score)) +
+  stat_summary(
+    aes(x = as.numeric(group), group = group),
+    fun = median,
+    fun.min = median,
+    fun.max = median,
+    geom = "crossbar",
+    width = 0.55,
+    linewidth = 0.3,
+    colour = "grey30"
+  ) +
+  geom_point(
+    aes(fill = group),
+    shape = 21,
+    size = 2.8,
+    stroke = 1,
+    colour = "grey20",
+    alpha = 0.85
+  ) +
+  geom_text_repel(
+    data = sc[sc$marker_flag, ],
+    aes(label = sample),
+    size = 2.8,
+    colour = "grey30",
+    max.overlaps = Inf,
+    seed = 1337
+  ) +
+  facet_wrap(~ panel, scales = "free_y", ncol = 3) +
+  scale_x_continuous(
+    breaks = seq_along(levels(samples$.group)),
+    labels = levels(samples$.group)
+  ) +
+  scale_fill_manual(values = group_colours, guide = "none") +
+  labs(x = NULL, y = expression(log[2] ~ (CPM + 1))) +
+  theme_qc +
+  theme(
+    strip.text = element_text(face = "bold"),
+    axis.text.x = element_text(angle = 30, hjust = 1)
+  )
+```
+
+## Row
+
+```{r tbl-marker-enrichment}
+#| title: "Marker genes among the top loadings of PC1 and PC2, against all expressed genes"
+#| eval: !expr has_tissue
+enr_tab <- enr[, c(
+  "pc", "block", "role", "genes", "markers", "pct", "background_pct",
+  "odds_ratio", "padj", "marker_genes"
+)]
+enr_tab$padj <- format.pval(enr_tab$padj, digits = 2)
+
+knitr::kable(
+  enr_tab,
+  col.names = c(
+    "PC", "Block", "Role", "Genes", "Markers", "Markers (%)",
+    "Background (%)", "Odds ratio", "Adj. p", "Marker genes"
+  ),
+  align = "lllrrrrrrl",
+  row.names = FALSE
+)
+```
+
+```{r tissue-conclusion}
+#| title: "Conclusion"
+#| eval: !expr has_tissue
+#| output: asis
+flagged_markers <- samples$sample[marker_flag]
+
+cat(vapply(unique(enr$pc), pc_verdict, character(1)), sep = "")
+cat(
+  "\n**Flagged on the markers:**",
+  if (length(flagged_markers) == 0) "none." else toString(flagged_markers),
+  "\n\n"
+)
+cat(
+  "*With identity* is the block of top-loading genes that is higher in the",
+  "samples with the higher", tissue_name, "score; *against identity* the",
+  "other. The scores are relative to the other samples: if every sample",
+  "carries the same contamination, nothing is flagged.\n"
+)
+```
+
+:::
+
+
 # Samples
 
 ## Row
@@ -868,11 +1095,21 @@ metric_cols <- c(
   "library_size", "pct_mapped", "detected_genes", "top10_pct",
   "size_factor", "median_cor"
 )
+marker_cols <- c("identity_score", "contaminant_score", "contaminant_pct")
+if (has_tissue) metric_cols <- c(metric_cols, marker_cols)
 tbl <- samples[, c("sample", cfg$columns, metric_cols, "flags")]
+
+marker_defs <- if (has_tissue) {
+  list(
+    identity_score = colDef(name = paste(tissue_title, "markers")),
+    contaminant_score = colDef(name = "Contaminant markers"),
+    contaminant_pct = colDef(name = "Contaminant reads (%)")
+  )
+}
 
 reactable(
   tbl,
-  columns = list(
+  columns = c(list(
     sample = colDef(name = "Sample", minWidth = 120),
     library_size = colDef(
       name = "Library size",
@@ -887,7 +1124,7 @@ reactable(
     size_factor = colDef(name = "Size factor"),
     median_cor = colDef(name = "Median cor."),
     flags = colDef(name = "Flagged for", minWidth = 160)
-  ),
+  ), marker_defs),
   rowStyle = function(index) {
     if (tbl$flags[index] != "") list(background = flag_colour)
   },

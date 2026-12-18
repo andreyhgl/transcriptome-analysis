@@ -9,6 +9,7 @@ process SAMPLE_QC_METRICS {
     
     input:
     tuple val(meta), path(metadata), path(tx2gene), path(quant, stageAs: 'quant/*')
+    path tissue_markers
 
     output:
     tuple val(meta), path("${prefix}.Rds"),         emit: rds
@@ -21,6 +22,7 @@ process SAMPLE_QC_METRICS {
 
     script:
     def args = task.ext.args ?: ''
+    def markers = tissue_markers ? "--markers ${tissue_markers}" : ''
     prefix = task.ext.prefix ?: "${meta.id}"
     """
     sample_qc.R \\
@@ -28,6 +30,7 @@ process SAMPLE_QC_METRICS {
         --tx2gene ${tx2gene} \\
         --quant_dir quant \\
         --prefix ${prefix} \\
+        ${markers} \\
         ${args} \\
         2>&1 | tee ${prefix}.log
 

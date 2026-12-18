@@ -20,6 +20,7 @@ workflow SAMPLE_QC {
     quarto_dashboard_file // path: sample_qc_dashboard.qmd
     quarto_dashboard_meta // path: Quarto metadata for the dashboard (format: dashboard)
     quarto_css_file       // path: stylesheet, shared
+    tissue_markers
 
     main:
     ch_versions = channel.empty()
@@ -32,7 +33,10 @@ workflow SAMPLE_QC {
             [[id: 'sample_qc'], metadata, tx2gene, dirs]
         }
 
-    SAMPLE_QC_METRICS ( ch_input )
+    SAMPLE_QC_METRICS(
+        ch_input,
+        tissue_markers
+    )
     ch_versions = ch_versions.mix ( SAMPLE_QC_METRICS.out.versions.first() )
 
     SAMPLE_QC_DASHBOARD (

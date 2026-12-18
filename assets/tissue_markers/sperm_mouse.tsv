@@ -1,0 +1,85 @@
+# Marker genes for mouse sperm, read by bin/sample_qc.R (--markers)
+#
+# set:    name of the gene set, shown in the report
+# role:   identity    = expected high in the tissue (a low score is flagged)
+#         contaminant = expected low in the tissue (a high score is flagged)
+# match:  symbol = exact gene name or Ensembl gene id (without version)
+#         regex  = pattern on the gene names
+# gene:   the symbol, id or pattern
+# source: where the set comes from
+#
+# The identity sets are the testis and germline genes of the EM-seq sample
+# QC report. The contaminant sets are somatic cells that can end up in a
+# sperm preparation: blood, immune cells, epididymal epithelium and the
+# testis somatic cells
+set	role	match	gene	source
+Germline and piRNA pathway	identity	symbol	Dazl	literature
+Germline and piRNA pathway	identity	symbol	Ddx4	literature
+Germline and piRNA pathway	identity	symbol	Mael	literature
+Germline and piRNA pathway	identity	symbol	Piwil1	literature
+Germline and piRNA pathway	identity	symbol	Piwil2	literature
+Germline and piRNA pathway	identity	symbol	Tdrd1	literature
+Germline and piRNA pathway	identity	symbol	Tdrd6	literature
+Germline and piRNA pathway	identity	symbol	Tdrd9	literature
+Germline and piRNA pathway	identity	symbol	Asz1	literature
+Germline and piRNA pathway	identity	symbol	Tex19.1	literature
+Germline and piRNA pathway	identity	symbol	Tex101	literature
+Germline and piRNA pathway	identity	symbol	Dpep3	literature
+Meiosis	identity	symbol	Stra8	literature
+Meiosis	identity	symbol	Sycp1	literature
+Meiosis	identity	symbol	Sycp2	literature
+Meiosis	identity	symbol	Sycp3	literature
+Meiosis	identity	symbol	Syce1	literature
+Meiosis	identity	symbol	Hormad1	literature
+Meiosis	identity	symbol	Spo11	literature
+Meiosis	identity	symbol	Dmc1	literature
+Meiosis	identity	symbol	Tex11	literature
+Meiosis	identity	symbol	Tex15	literature
+Meiosis	identity	symbol	Dmrtb1	literature
+Spermatid and sperm	identity	symbol	Brdt	literature
+Spermatid and sperm	identity	symbol	Prm1	literature
+Spermatid and sperm	identity	symbol	Prm2	literature
+Spermatid and sperm	identity	symbol	Tnp1	literature
+Spermatid and sperm	identity	symbol	Tnp2	literature
+Spermatid and sperm	identity	symbol	H2bc1	literature
+Spermatid and sperm	identity	symbol	Akap4	literature
+Spermatid and sperm	identity	symbol	Odf1	literature
+Spermatid and sperm	identity	symbol	Smcp	literature
+Spermatid and sperm	identity	symbol	Adam2	literature
+Spermatid and sperm	identity	symbol	Adam18	literature
+Spermatid and sperm	identity	symbol	Pgk2	literature
+Spermatid and sperm	identity	symbol	Ldhc	literature
+Spermatid and sperm	identity	symbol	Tktl2	literature
+Spermatid and sperm	identity	symbol	Gykl1	literature
+Spermatid and sperm	identity	symbol	Rpl39l	literature
+Spermatid and sperm	identity	symbol	Rpl10l	literature
+Spermatid and sperm	identity	symbol	Taf7l	literature
+RIKEN testis clones	identity	regex	^(1700|4930|4933)[0-9]	RIKEN testis cDNA libraries
+Blood	contaminant	symbol	Hba-a1	literature
+Blood	contaminant	symbol	Hba-a2	literature
+Blood	contaminant	symbol	Hbb-bs	literature
+Blood	contaminant	symbol	Hbb-bt	literature
+Blood	contaminant	symbol	Alas2	literature
+Immune cells	contaminant	symbol	Ptprc	literature
+Immune cells	contaminant	symbol	Cd74	literature
+Immune cells	contaminant	symbol	Lyz2	literature
+Immune cells	contaminant	symbol	Tyrobp	literature
+Immune cells	contaminant	symbol	Fcer1g	literature
+Epididymal epithelium	contaminant	symbol	Crisp1	literature
+Epididymal epithelium	contaminant	symbol	Lcn5	literature
+Epididymal epithelium	contaminant	symbol	Lcn8	literature
+Epididymal epithelium	contaminant	symbol	Rnase10	literature
+Epididymal epithelium	contaminant	symbol	Adam7	literature
+Sertoli cells	contaminant	symbol	Sox9	literature
+Sertoli cells	contaminant	symbol	Wt1	literature
+Sertoli cells	contaminant	symbol	Dhh	literature
+Sertoli cells	contaminant	symbol	Inha	literature
+Sertoli cells	contaminant	symbol	Cldn11	literature
+Leydig cells	contaminant	symbol	Insl3	literature
+Leydig cells	contaminant	symbol	Cyp17a1	literature
+Leydig cells	contaminant	symbol	Star	literature
+Leydig cells	contaminant	symbol	Hsd3b1	literature
+Leydig cells	contaminant	symbol	Cyp11a1	literature
+Epithelial keratins	contaminant	symbol	Krt8	literature
+Epithelial keratins	contaminant	symbol	Krt18	literature
+Epithelial keratins	contaminant	symbol	Krt19	literature
