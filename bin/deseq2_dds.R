@@ -56,10 +56,10 @@ parse_args <- function(defaults, args = commandArgs(trailingOnly = TRUE)) {
 # Default
 defaults <- list(
   filename = "dds",
-  metadata = "metadata.csv",
-  tx2gene = "salmon.merged.tx2gene.tsv",
-  quant_dir = ".",
-  design = "id",
+  metadata = "metadata/metadata.csv",
+  tx2gene = "results/star_salmon/salmon.merged.tx2gene.tsv",
+  quant_dir = "results/star_salmon",
+  design = "group",
   min_count = 10L,
   max_zero_frac = 0.5
 )
@@ -115,6 +115,24 @@ find_quant_files <- function(path) {
 
   names(files) <- basename(dirname(files))
   files[mixedorder(names(files))]
+}
+
+# Remove the prefix shared by all names, cut back to its last
+# non-alphanumeric delimiter ("sperm_2", "sperm_10" -> "2", "10").
+strip_common_prefix <- function(x) {
+  if (length(x) == 0) {
+    return(x)
+  }
+
+  chars <- strsplit(x, "")
+  n <- min(lengths(chars))
+  i <- 0
+  while (i < n && all(vapply(chars, `[`, "", i + 1) == chars[[1]][i + 1])) {
+    i <- i + 1
+  }
+
+  prefix <- sub("[[:alnum:]]*$", "", substr(x[1], 1, i))
+  substring(x, nchar(prefix) + 1)
 }
 
 # Check required columns, harmonise sample ids and factor design variables
@@ -206,12 +224,16 @@ meta <- read.csv(opt$metadata) |>
 tx2gene <- read.table(opt$tx2gene, header = TRUE)[, 1:2] |>
   setNames(c("TXNAME", "GENEID"))
 
-quant_files <- find_quant_files(opt$quant_dir)
+files <- find_quant_files(opt$quant_dir)
+meta$sample <- trimws(as.character(meta$sample))
 
+if (!any(names(files) %in% meta$sample)) {
+  names(files) <- strip_common_prefix(names(files))
+}
 
 #---- Code --------------------------------------------------------------------
 
-dds <- build_dds(meta, tx2gene, quant_files, design)
+dds <- build_dds(meta, tx2gene, files, design)
 
 print_section("DESeq2 dataset")
 cat(sprintf(" > %-8s : %s\n", "Design", deparse(design)))
