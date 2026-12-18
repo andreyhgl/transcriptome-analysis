@@ -67,7 +67,7 @@ parse_args <- function(defaults, args = commandArgs(trailingOnly = TRUE)) {
 # Default
 defaults <- list(
   prefix = "sample_qc",
-  metadata = "data/metadata.csv",
+  metadata = "metadata/metadata.csv",
   tx2gene = "results/star_salmon/salmon.merged.tx2gene.tsv",
   quant_dir = "results/star_salmon/",
   sample_col = "sample",
@@ -473,13 +473,35 @@ metric_range <- function(x, digits = 0) {
   )
 }
 
+# Remove the prefix shared by all names, cut back to its last
+# non-alphanumeric delimiter ("sperm_2", "sperm_10" -> "2", "10").
+strip_common_prefix <- function(x) {
+  if (length(x) == 0) {
+    return(x)
+  }
+
+  chars <- strsplit(x, "")
+  n <- min(lengths(chars))
+  i <- 0
+  while (i < n && all(vapply(chars, `[`, "", i + 1) == chars[[1]][i + 1])) {
+    i <- i + 1
+  }
+
+  prefix <- sub("[[:alnum:]]*$", "", substr(x[1], 1, i))
+  substring(x, nchar(prefix) + 1)
+}
 
 #---- Import datasets ---------------------------------------------------------
 
 meta <- read_metadata(opt$metadata, opt$sample_col)
+meta$sample <- trimws(as.character(meta$sample))
+
 tx2gene <- read_tx2gene(opt$tx2gene)
 files <- find_quant_files(opt$quant_dir)
 
+if (!any(names(files) %in% meta$sample)) {
+  names(files) <- strip_common_prefix(names(files))
+}
 
 #---- Code --------------------------------------------------------------------
 

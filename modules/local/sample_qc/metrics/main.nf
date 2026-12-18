@@ -1,6 +1,6 @@
 process SAMPLE_QC_METRICS {
     tag "${meta.id}"
-    label 'process_medium'
+    label 'process_small'
 
     conda "${moduleDir}/environment.yml"
     container "${workflow.containerEngine == 'singularity' ?
